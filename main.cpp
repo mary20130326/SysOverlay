@@ -15,6 +15,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <psapi.h>
+#include "amd_module.h"
 #include <algorithm>
 using std::max; using std::min;
 
@@ -35,9 +36,9 @@ static bool g_showTemp=false, g_showCommit=false, g_showProc=false, g_showGpuClo
 static volatile int vFps=-1; static volatile bool g_fpsRun=false;
 static bool g_darkSettings=true; static int g_monitor=0;
 static std::wstring g_hkShow, g_hkHide, g_hkSettings;
-static double vCpuTemp=-1, vGpuTemp=-1; static int vGpuClock=-1, vGpuFan=-1;
+static double vCpuTemp=-1, vGpuTemp=-1; static int vCpuTempErr=0; static int vGpuClock=-1, vGpuFan=-1;
 static double vCommitGB=0, vCommitTotalGB=0; static int vProcCount=-1;
-static int g_thCPU = 90, g_thGPU = 95, g_thRAM = 90;
+static int g_thCpuTemp = 85, g_thGpuTemp = 85;
 
 static double vCPU = 0, vGPU = -1, vRAM = 0, vVRAMmb = -1, vVRAMtotalMb = -1, vDisk = -1, vNetMBs = -1;
 static double ramUsedGB = 0, ramTotalGB = 0;
@@ -67,7 +68,7 @@ static void SaveConfig() {
     IniSet(L"showProc",g_showProc); IniSet(L"showFps",g_showFps); IniSet(L"showGpuClock",g_showGpuClock);
     IniSet(L"darkSettings",g_darkSettings); IniSet(L"monitor",g_monitor);
     IniSet(L"version",4); IniSetStr(L"hkShow",g_hkShow.c_str()); IniSetStr(L"hkHide",g_hkHide.c_str()); IniSetStr(L"hkSettings",g_hkSettings.c_str()); IniSet(L"alarmOn", g_alarmOn); IniSet(L"alarmSound", g_alarmSound);
-    IniSet(L"thCPU", g_thCPU); IniSet(L"thGPU", g_thGPU); IniSet(L"thRAM", g_thRAM);
+    IniSet(L"thCpuTemp", g_thCpuTemp); IniSet(L"thGpuTemp", g_thGpuTemp);
     IniSetStr(L"fontName", g_lf.lfFaceName); IniSet(L"fontSize", g_lf.lfHeight);
     IniSet(L"fontWeight", g_lf.lfWeight); IniSet(L"fontItalic", g_lf.lfItalic);
     RECT r; GetWindowRect(g_hwnd, &r); IniSet(L"x", r.left); IniSet(L"y", r.top);
@@ -84,7 +85,7 @@ static void LoadConfig() {
     g_showProc=IniGet(L"showProc",0); g_showFps=IniGet(L"showFps",0); g_showGpuClock=IniGet(L"showGpuClock",0);
     g_darkSettings=IniGet(L"darkSettings",1); g_monitor=IniGet(L"monitor",0);
     if(IniGet(L"version",0)>=4){ g_hkShow=IniGetStr(L"hkShow",L""); g_hkHide=IniGetStr(L"hkHide",L""); g_hkSettings=IniGetStr(L"hkSettings",L""); } g_alarmOn = IniGet(L"alarmOn", 1); g_alarmSound = IniGet(L"alarmSound", 1);
-    g_thCPU = IniGet(L"thCPU", 90); g_thGPU = IniGet(L"thGPU", 95); g_thRAM = IniGet(L"thRAM", 90);
+    g_thCpuTemp = IniGet(L"thCpuTemp", 85); g_thGpuTemp = IniGet(L"thGpuTemp", 85);
     ZeroMemory(&g_lf, sizeof(g_lf));
     std::wstring fn = IniGetStr(L"fontName", L"Segoe UI");
     wcsncpy(g_lf.lfFaceName, fn.c_str(), 31);
@@ -247,6 +248,46 @@ static bool ReadHwinfoCpuTemp(double& out){
     UnmapViewOfFile(base); CloseHandle(map); return ok;
 }
 
+
+// PawnIO driver interface (optional): reads AMD Tctl/Tdie directly via SMN.
+// Requires PawnIO driver installed (pawnio.eu) and running as Administrator.
+static bool ReadPawnIoCpuTemp(double& out){
+    static HANDLE hDev=nullptr; static bool loaded=false;
+    const DWORD DEVICE_TYPE=(41394u<<16);
+    const DWORD IOCTL_LOAD=DEVICE_TYPE|(0x821<<2);
+    const DWORD IOCTL_EXEC=DEVICE_TYPE|(0x841<<2);
+    if(!loaded){
+        if(hDev){ CloseHandle(hDev); hDev=nullptr; }
+        hDev=CreateFileW(L"\\\\?\\GLOBALROOT\\Device\\PawnIO",GENERIC_READ|GENERIC_WRITE,
+            0,nullptr,OPEN_EXISTING,0,nullptr);
+        if(hDev==INVALID_HANDLE_VALUE){
+            // distinguish: driver service missing vs not elevated
+            SC_HANDLE scm=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
+            SC_HANDLE svc=scm?OpenServiceW(scm,L"PawnIO",SERVICE_QUERY_STATUS):nullptr;
+            vCpuTempErr = svc?5:1; // 5=driver present, need admin; 1=driver not installed
+            if(svc)CloseServiceHandle(svc); if(scm)CloseServiceHandle(scm);
+            hDev=nullptr; return false;
+        }
+        DWORD ret=0;
+        loaded=DeviceIoControl(hDev,IOCTL_LOAD,(void*)kAmdFamily17,kAmdFamily17Len,
+            nullptr,0,&ret,nullptr)!=0;
+        if(!loaded){ vCpuTempErr=2; return false; } // module load failed
+    }
+    // execute ioctl_read_smn(0x00059800) -> raw THM_TCON_CUR_TMP
+    BYTE inBuf[32+8]={}; memcpy(inBuf,"ioctl_read_smn",14);
+    ULONG64 addr=0x00059800; memcpy(inBuf+32,&addr,8);
+    ULONG64 outBuf[1]={}; DWORD ret=0;
+    HANDLE mutex=CreateMutexW(nullptr,FALSE,L"Global\\Access_PCI");
+    if(mutex) WaitForSingleObject(mutex,100);
+    BOOL ok=DeviceIoControl(hDev,IOCTL_EXEC,inBuf,sizeof(inBuf),outBuf,sizeof(outBuf),&ret,nullptr);
+    if(mutex){ ReleaseMutex(mutex); CloseHandle(mutex); }
+    if(!ok||ret<8){ vCpuTempErr=3; loaded=false; return false; }
+    ULONG64 raw=outBuf[0];
+    double t=((raw>>21)&0x7FF)*0.125;
+    if(raw&0x80000) t-=49.0;
+    if(t>=5&&t<=110){ out=t; vCpuTempErr=0; return true; } vCpuTempErr=4;
+    return false;
+}
 // LibreHardwareMonitor / OpenHardwareMonitor WMI sensor interface
 static bool ReadLhmCpuTemp(double& out){
     const wchar_t* nsList[2]={L"ROOT\\LibreHardwareMonitor",L"ROOT\\OpenHardwareMonitor"};
@@ -291,7 +332,7 @@ static bool ReadLhmCpuTemp(double& out){
     return false;
 }
 static DWORD WINAPI CpuTempThread(LPVOID){
-    { double t; if(ReadHwinfoCpuTemp(t)||ReadLhmCpuTemp(t)){ vCpuTemp=t; return 0; } }
+    { double t; if(ReadPawnIoCpuTemp(t)||ReadHwinfoCpuTemp(t)||ReadLhmCpuTemp(t)){ vCpuTemp=t; return 0; } }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWbemLocator* loc=nullptr; IWbemServices* svc=nullptr;
     if(SUCCEEDED(CoCreateInstance(CLSID_WbemLocator,nullptr,CLSCTX_INPROC_SERVER,IID_IWbemLocator,(void**)&loc))){
@@ -336,7 +377,7 @@ static void UpdateExtra(){
         unsigned f=0; if(nvFan && nvFan(nvmlDev,&f)==0) vGpuFan=(int)f;
     }
     static DWORD lastTemp=0; DWORD now=GetTickCount();
-    if(g_showTemp && now-lastTemp>5000){ lastTemp=now; HANDLE th=CreateThread(nullptr,0,CpuTempThread,nullptr,0,nullptr); if(th) CloseHandle(th); }
+    if((g_showTemp||g_alarmOn) && now-lastTemp>5000){ lastTemp=now; HANDLE th=CreateThread(nullptr,0,CpuTempThread,nullptr,0,nullptr); if(th) CloseHandle(th); }
 }
 // ---------- monitors / autostart / hotkeys ----------
 static std::vector<RECT> g_monitors;
@@ -386,37 +427,25 @@ static void RegisterHotkeys(){
     if(ParseHotkey(g_hkHide,m,v)) RegisterHotKey(g_hwnd,2,m|MOD_NOREPEAT,v);
     if(ParseHotkey(g_hkSettings,m,v)) RegisterHotKey(g_hwnd,3,m|MOD_NOREPEAT,v);
 }
-// ---------- alarm suggestions ----------
-static bool IsLaptop() { return vBattery >= 0; }
-static std::wstring Suggestion(int which) {
-    if (which == 0) { // CPU
-        if (IsLaptop() && !vCharging)
-            return L"CPU high on battery: plug in, close background apps, check Task Manager > Processes for the top CPU user. If it stays high, a Windows update or scan may be running.";
-        return L"CPU high: open Task Manager (Ctrl+Shift+Esc), sort by CPU, close/restart the top app. If a game/render is running this can be normal; check temperatures if fans stay loud.";
-    }
-    if (which == 1) { // GPU
-        if (IsLaptop())
-            return L"GPU high: normal in games/video editing. On a laptop, plug in power, raise the rear for airflow, and lower in-game resolution/frame cap if it throttles or gets hot.";
-        return L"GPU high: normal in games/rendering/AI work. If you are only browsing, check Task Manager > GPU for the app using it (browser hardware acceleration, mining malware, stuck driver). Update GPU drivers if it persists.";
-    }
-    // RAM
-    if (ramTotalGB > 0 && ramTotalGB < 12)
-        return L"RAM nearly full on a small-memory device: close browser tabs/apps, restart the heaviest app. Long term, adding RAM (16 GB+) helps most.";
-    return L"RAM nearly full: close unused apps/tabs, check Task Manager > Memory for the top user. If one app keeps growing, restart it (possible memory leak).";
+// ---------- temperature alarms ----------
+static std::wstring TempSuggestion(int which) {
+    if (which == 0)
+        return L"CPU hot: check cooler mounting/fan curve, case airflow and dust filters. Brief spikes are normal; sustained near the limit means cooling needs work.";
+    return L"GPU hot: check case airflow and GPU fan curve, clean dust, and consider an FPS cap. Sustained at the throttle limit will cost performance.";
 }
 static void CheckAlarms() {
     if (!g_alarmOn) return;
-    double vals[3] = {vCPU, vGPU, vRAM};
-    int ths[3] = {g_thCPU, g_thGPU, g_thRAM};
-    const wchar_t* names[3] = {L"CPU", L"GPU", L"RAM"};
+    double vals[2] = {vCpuTemp, vGpuTemp};
+    int ths[2] = {g_thCpuTemp, g_thGpuTemp};
+    const wchar_t* names[2] = {L"CPU TEMP", L"GPU TEMP"};
     DWORD now = GetTickCount();
-    for (int i = 0; i < 3; i++) {
-        if (vals[i] >= ths[i]) overCount[i]++; else overCount[i] = 0;
+    for (int i = 0; i < 2; i++) {
+        if (vals[i] >= ths[i] && vals[i] < 200) overCount[i]++; else overCount[i] = 0;
         if (overCount[i] >= 3 && now - lastAlarmAt > 60000) {
             lastAlarmAt = now; overCount[i] = 0;
             wchar_t head[128];
-            swprintf(head, 128, L"⚠ %s %.0f%% (limit %d%%)  ", names[i], vals[i], ths[i]);
-            alertText = head + Suggestion(i);
+            swprintf(head, 128, L"\u26a0 %s %.0f\u00b0C (limit %d\u00b0C)  ", names[i], vals[i], ths[i]);
+            alertText = head + TempSuggestion(i);
             alertUntil = now + 20000;
             if (g_alarmSound) MessageBeep(MB_ICONEXCLAMATION);
         }
@@ -445,7 +474,11 @@ static std::vector<std::wstring> BuildLines() {
         }
     }
     if (g_showTemp) {
-        if (vCpuTemp < 5 || vCpuTemp > 110) L.push_back(L"CPU TEMP  n/a");
+        if (vCpuTemp < 5 || vCpuTemp > 110) {
+            const wchar_t* why = vCpuTempErr==1?L" (install PawnIO)":vCpuTempErr==5?L" (run as admin)":vCpuTempErr==2?L" (module load fail)":
+                vCpuTempErr==3?L" (read fail)":vCpuTempErr==4?L" (bad value)":L"";
+            L.push_back(std::wstring(L"CPU TEMP  n/a")+why);
+        }
         else { swprintf(b,256,L"CPU TEMP %5.1f°C",vCpuTemp); L.push_back(b); }
         if (vGpuTemp < 0) L.push_back(L"GPU TEMP  n/a");
         else { swprintf(b,256,L"GPU TEMP %5.1f°C",vGpuTemp); L.push_back(b); }
@@ -643,9 +676,8 @@ static LRESULT CALLBACK SetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_alarmOn=GetCheck(ID_ALARM); g_alarmSound=GetCheck(ID_SOUND);
             g_alpha=max(40,min(255,GetNum(ID_ALPHA,200)));
             g_intervalMs=max(250,min(10000,GetNum(ID_INTERVAL,1000)));
-            g_thCPU=max(1,min(100,GetNum(ID_THCPU,90)));
-            g_thGPU=max(1,min(100,GetNum(ID_THGPU,95)));
-            g_thRAM=max(1,min(100,GetNum(ID_THRAM,90)));
+            g_thCpuTemp=max(40,min(120,GetNum(ID_THCPU,85)));
+            g_thGpuTemp=max(40,min(120,GetNum(ID_THGPU,85)));
             SetLayeredWindowAttributes(g_hwnd,0,(BYTE)g_alpha,LWA_ALPHA);
             KillTimer(g_hwnd,1); SetTimer(g_hwnd,1,g_intervalMs,nullptr);
             SaveConfig(); UpdateFpsThread(); RegisterHotkeys(); ResizeOverlay(); InvalidateRect(g_hwnd,nullptr,TRUE);
@@ -710,9 +742,9 @@ static void OpenSettings() {
     y=g_groups[2].y+48;
     check(L"Enable alarm",44,y,ID_ALARM,g_alarmOn);
     check(L"Play sound",350,y,ID_SOUND,g_alarmSound);
-    const wchar_t* lim[3]={L"CPU limit %",L"GPU limit %",L"RAM limit %"};
-    int limId[3]={ID_THCPU,ID_THGPU,ID_THRAM}; int limV[3]={g_thCPU,g_thGPU,g_thRAM};
-    for(int i=0;i<3;i++){ int x=44+i*200;
+    const wchar_t* lim[2]={L"CPU temp \u00b0C",L"GPU temp \u00b0C"};
+    int limId[2]={ID_THCPU,ID_THGPU}; int limV[2]={g_thCpuTemp,g_thGpuTemp};
+    for(int i=0;i<2;i++){ int x=140+i*220;
         HWND h=MkCtrl(L"STATIC",lim[i],SS_CENTER,x,y+38,170,24,0);
         SendMessageW(h,WM_SETFONT,(WPARAM)fLabel,0);
         numField(x+30,y+68,110,limId[i],limV[i]); }

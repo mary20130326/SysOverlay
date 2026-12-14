@@ -12,12 +12,17 @@ Windows SmartScreen may warn because the app is unsigned: **More info -> Run any
 ## Features
 - CPU %, GPU %, RAM % + GB, VRAM % + GB
 - FPS (main screen, desktop + borderless games)
-- GPU temperature / clock / fan (NVIDIA), CPU temperature via HWiNFO shared memory or LibreHardwareMonitor
+- GPU temperature / clock / fan (NVIDIA), CPU temperature via PawnIO (install driver from pawnio.eu, run as Administrator), with HWiNFO shared memory / LibreHardwareMonitor fallback
 - Disk activity, network MB/s, commit memory, process count, battery, free space, uptime
 - Drag to move anywhere on any monitor; drag edges/corners to resize (text scales)
 - Custom text/background color, font, opacity, update interval
 - Alarms with suggestions when CPU/GPU/RAM exceed your limits
 - Optional hotkeys (blank by default), start with Windows, dark/light settings UI
+
+## CPU temperature
+Install the [PawnIO](https://pawnio.eu) driver and run SysOverlay as Administrator.
+Without it, CPU TEMP shows why it is unavailable; HWiNFO shared memory and
+LibreHardwareMonitor are also supported as fallbacks.
 
 ## Usage
 - Drag overlay: move. Drag edges/corners: resize. Double-click: settings. Right-click: menu.
