@@ -1,0 +1,27 @@
+# SysOverlay
+
+A lightweight, always-on-top Windows system monitor overlay. Single exe, no install, near-zero CPU use.
+
+![Settings](settings.png)
+
+## Download
+Grab `SysOverlay.exe` from the [Releases](../../releases) page, then run it.
+Windows SmartScreen may warn because the app is unsigned: **More info -> Run anyway**
+(if blocked, right-click the exe -> Properties -> tick **Unblock**).
+
+## Features
+- CPU %, GPU %, RAM % + GB, VRAM % + GB
+- FPS (main screen, desktop + borderless games)
+- GPU temperature / clock / fan (NVIDIA), CPU temperature via HWiNFO shared memory or LibreHardwareMonitor
+- Disk activity, network MB/s, commit memory, process count, battery, free space, uptime
+- Drag to move anywhere on any monitor; drag edges/corners to resize (text scales)
+- Custom text/background color, font, opacity, update interval
+- Alarms with suggestions when CPU/GPU/RAM exceed your limits
+- Optional hotkeys (blank by default), start with Windows, dark/light settings UI
+
+## Usage
+- Drag overlay: move. Drag edges/corners: resize. Double-click: settings. Right-click: menu.
+- Settings are saved in `SysOverlay.ini` next to the exe.
+
+## Build
+`x86_64-w64-mingw32-g++ -Os -mwindows -static -o SysOverlay.exe main.cpp -lpdh -lcomdlg32 -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lwbemuuid -ladvapi32 -ld3d11 -ldxgi -lpsapi -s`
