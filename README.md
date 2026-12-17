@@ -30,3 +30,10 @@ LibreHardwareMonitor are also supported as fallbacks.
 
 ## Build
 `x86_64-w64-mingw32-g++ -Os -mwindows -static -o SysOverlay.exe main.cpp -lpdh -lcomdlg32 -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lwbemuuid -ladvapi32 -ld3d11 -ldxgi -lpsapi -s`
+
+## License
+
+SysOverlay's own code is MIT licensed (see [LICENSE](LICENSE)).
+The embedded PawnIO `AMDFamily17` module is LGPL-2.1-or-later, and the
+PawnIO driver (installed separately, not bundled) is GPL-2.0 with an IOCTL
+exception — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
